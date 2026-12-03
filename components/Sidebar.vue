@@ -38,8 +38,9 @@ const navByRole = {
     { to: "/membership-plans", label: "Settings", hasChildren: true },
     { to: "/users",    label: "User accounts" },
     { to: "/audit",    label: "Audit trail" },
-    { to: "/loginlogs",label: "Login logs" },
-    { to: "/account",  label: "My account" },
+    { to: "/loginlogs",    label: "Login logs" },
+    { to: "/member-logs",  label: "Member check-in logs" },
+    { to: "/account",      label: "My account" },
   ],
   admin: [
     { to: "/",         label: "Dashboard" },

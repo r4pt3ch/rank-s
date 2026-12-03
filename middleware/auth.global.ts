@@ -14,7 +14,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
   }
 
   const role = user.value.role;
-  const superAdminOnly = ["/audit", "/loginlogs", "/users"];
+  const superAdminOnly = ["/audit", "/loginlogs", "/users", "/member-logs"];
   const adminAndAbove = ["/membership-plans", "/services", "/thresholds", "/settings", "/receipt-settings", "/clear-data"];
   const staffOnly = ["/members", "/checkin", "/receipts", "/pos", "/inventory", "/monitor", "/account", "/reports", "/remittance"];
 
