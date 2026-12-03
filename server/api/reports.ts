@@ -25,9 +25,17 @@ function getRange(period: string, utcOffset: number, customStart?: string, custo
     return new Date(startOfDayUtc(d).getTime() + 24 * 60 * 60 * 1000 - 1);
   }
 
+  // A picked calendar date (YYYY-MM-DD) -> 00:00 of that day in gym time.
+  function gymDayStart(ymd: string): Date {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd).trim());
+    if (!m) return new Date(NaN);
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - offsetMs);
+  }
+
   if (period === "custom") {
-    const s = customStart ? startOfDayUtc(new Date(customStart)) : new Date(0);
-    const e = customEnd   ? endOfDayUtc(new Date(customEnd))     : now;
+    // FROM is included from 00:00, TO is included up to 23:59:59.999 (gym time).
+    const s = customStart ? gymDayStart(customStart) : new Date(0);
+    const e = customEnd   ? new Date(gymDayStart(customEnd).getTime() + 24 * 60 * 60 * 1000 - 1) : now;
     if (isNaN(s.getTime()) || isNaN(e.getTime())) {
       throw createError({ statusCode: 400, statusMessage: "Invalid custom date range." });
     }
@@ -54,6 +62,19 @@ function getRange(period: string, utcOffset: number, customStart?: string, custo
   }
 
   return { start: todayStart, end: now };
+}
+
+// Every YYYY-MM-DD from `from` to `to` inclusive. Falls back to just the days with activity
+// for very long ranges so the table stays usable.
+function everyDay(from: string | undefined, to: string, activeDays: string[]): string[] {
+  if (!from) return activeDays;
+  const out: string[] = [];
+  const t = Date.parse(to + "T00:00:00Z");
+  for (let d = Date.parse(from + "T00:00:00Z"); d <= t; d += 86400000) {
+    out.push(new Date(d).toISOString().slice(0, 10));
+    if (out.length > 400) return activeDays;
+  }
+  return out;
 }
 
 function dayKey(date: Date, utcOffset: number): string {
@@ -121,7 +142,13 @@ export default defineEventHandler(async (event) => {
     const bucket = r.kind === "visit" ? "checkin" : r.kind === "membership" ? "membership" : "inventory";
     daySales[key][bucket] += r.total;
   }
-  const attendanceDays = Array.from(new Set([...Object.keys(goersByDay), ...Object.keys(daySales)])).sort();
+  const activeDays = Array.from(new Set([...Object.keys(goersByDay), ...Object.keys(daySales)])).sort();
+  const attendanceDays = everyDay(
+    // All time / open-ended custom ranges start at the first day with activity, not 1970.
+    start.getTime() === 0 ? activeDays[0] : dayKey(start, utcOffset),
+    dayKey(end, utcOffset),
+    activeDays,
+  );
 
   const gymGoers = {
     totalCheckins: reportableCheckins.length,

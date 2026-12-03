@@ -79,7 +79,7 @@ const periods = [
 function selectPeriod(id) {
   period.value = id;
   if (id === "custom" && !customStart.value) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Date(Date.now() + offset.value * 3600000).toISOString().slice(0, 10); // today in gym time
     customStart.value = today;
     customEnd.value = today;
   }
@@ -547,15 +547,16 @@ function kindLabel(kind) {
       <div class="rs-card" style="padding: 0;">
         <div style="padding: 14px 18px; font-weight: 700; font-size: 13.5px; border-bottom: 1px solid #1c2026; display:flex; justify-content:space-between; align-items:baseline; gap: 10px;">
           <span>Daily attendance</span>
-          <span style="font-size: 12px; font-weight: 500; color: #7a8190;">with total sales per day</span>
+          <span style="font-size: 12px; font-weight: 500; color: #7a8190;">{{ rangeLabel }} · with total sales per day</span>
         </div>
         <div v-if="!data.gymGoers.byDay.length" style="padding: 24px; text-align: center; color: #5d6470; font-size: 13px;">No check-ins or sales in this period.</div>
+        <div v-else-if="!data.gymGoers.totalCheckins && !data.gymGoers.totalSales" style="padding: 10px 18px; color: #5d6470; font-size: 12px; border-bottom: 1px solid #1c2026;">No check-ins or sales in this period.</div>
         <div v-else class="rs-table-scroll">
           <div style="min-width: 620px;">
             <div class="rs-att-row" style="font-size: 11px; color: #5d6470; padding-top: 9px; padding-bottom: 9px;">
               <span>Date</span><span>Members vs walk-ins</span><span style="text-align:right;">Members</span><span style="text-align:right;">Walk-ins</span><span style="text-align:right;">Total sales</span>
             </div>
-            <div v-for="d in data.gymGoers.byDay" :key="d.date" class="rs-att-row">
+            <div v-for="d in data.gymGoers.byDay" :key="d.date" class="rs-att-row" :style="{ opacity: d.total || d.sales ? 1 : 0.5 }">
               <span style="font-size: 12.5px; color: #aab0bb;">{{ d.date }}</span>
               <div style="height: 8px; background: #1c2128; border-radius: 6px; overflow: hidden; display: flex;">
                 <div style="height: 100%; background: #2f8fd6;" :style="{ width: (d.total ? (d.member / d.total) * 100 : 0) + '%' }"></div>
