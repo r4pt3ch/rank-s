@@ -112,14 +112,34 @@ export default defineEventHandler(async (event) => {
     goersByDay[key][c.type === "member" ? "member" : "walkin"]++;
   }
 
+  // Total sales per day (all non-voided receipts), split by kind, shown beside attendance.
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const daySales: Record<string, { checkin: number; inventory: number; membership: number }> = {};
+  for (const r of receipts) {
+    const key = dayKey(new Date(r.createdAt), utcOffset);
+    if (!daySales[key]) daySales[key] = { checkin: 0, inventory: 0, membership: 0 };
+    const bucket = r.kind === "visit" ? "checkin" : r.kind === "membership" ? "membership" : "inventory";
+    daySales[key][bucket] += r.total;
+  }
+  const attendanceDays = Array.from(new Set([...Object.keys(goersByDay), ...Object.keys(daySales)])).sort();
+
   const gymGoers = {
     totalCheckins: reportableCheckins.length,
     memberVisits: memberCheckins.length,
     walkinVisits: walkinCheckins.length,
     uniqueMembers: uniqueMemberIds.size,
-    byDay: Object.entries(goersByDay)
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([date, v]) => ({ date, member: v.member, walkin: v.walkin, total: v.member + v.walkin })),
+    totalSales: r2(receipts.reduce((sum, r) => sum + r.total, 0)),
+    byDay: attendanceDays.map((date) => {
+      const v = goersByDay[date] || { member: 0, walkin: 0 };
+      const sl = daySales[date] || { checkin: 0, inventory: 0, membership: 0 };
+      return {
+        date, member: v.member, walkin: v.walkin, total: v.member + v.walkin,
+        checkinSales: r2(sl.checkin),
+        inventorySales: r2(sl.inventory),
+        membershipSales: r2(sl.membership),
+        sales: r2(sl.checkin + sl.inventory + sl.membership),
+      };
+    }),
   };
 
   // --- Check-in sales (visit fees charged at check-in: member visit fees + walk-in fees) ---

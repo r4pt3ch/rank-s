@@ -117,6 +117,17 @@ function downloadCSV(filename, rows) {
   URL.revokeObjectURL(url);
 }
 
+function round2sum(list, key) {
+  return Math.round(list.reduce((s, d) => s + (d[key] || 0), 0) * 100) / 100;
+}
+function salesBreakdown(d) {
+  const parts = [];
+  if (d.checkinSales) parts.push(`Check-in ${peso2(d.checkinSales)}`);
+  if (d.inventorySales) parts.push(`Inventory ${peso2(d.inventorySales)}`);
+  if (d.membershipSales) parts.push(`Membership ${peso2(d.membershipSales)}`);
+  return parts.join(" · ");
+}
+
 function exportGoers() {
   if (!data.value) return;
   const g = data.value.gymGoers;
@@ -127,9 +138,12 @@ function exportGoers() {
     ["Member visits", g.memberVisits],
     ["Walk-ins", g.walkinVisits],
     ["Unique members", g.uniqueMembers],
+    ["Total sales", g.totalSales],
     [],
-    ["Date", "Member visits", "Walk-ins", "Total"],
-    ...g.byDay.map((d) => [d.date, d.member, d.walkin, d.total]),
+    ["Date", "Member visits", "Walk-ins", "Total check-ins", "Check-in fees", "Inventory & services", "Membership sales", "Total sales"],
+    ...g.byDay.map((d) => [d.date, d.member, d.walkin, d.total, d.checkinSales, d.inventorySales, d.membershipSales, d.sales]),
+    ["Total", g.memberVisits, g.walkinVisits, g.totalCheckins,
+      round2sum(g.byDay, "checkinSales"), round2sum(g.byDay, "inventorySales"), round2sum(g.byDay, "membershipSales"), g.totalSales],
   ];
   downloadCSV(`rank-s-gym-goers-${periodSlug()}.csv`, rows);
 }
@@ -531,16 +545,37 @@ function kindLabel(kind) {
         <div class="rs-card" style="padding: 16px;"><div style="font-size: 12px; color: #8a909b; margin-bottom: 10px;">Unique members</div><div style="font-size: 24px; font-weight: 800;">{{ data.gymGoers.uniqueMembers }}</div></div>
       </div>
       <div class="rs-card" style="padding: 0;">
-        <div style="padding: 14px 18px; font-weight: 700; font-size: 13.5px; border-bottom: 1px solid #1c2026;">Daily attendance</div>
-        <div v-if="!data.gymGoers.byDay.length" style="padding: 24px; text-align: center; color: #5d6470; font-size: 13px;">No check-ins in this period.</div>
-        <div v-for="d in data.gymGoers.byDay" :key="d.date" style="display: flex; align-items: center; gap: 14px; padding: 10px 18px; border-bottom: 1px solid #1c2026;">
-          <span style="font-size: 12.5px; min-width: 100px; color: #aab0bb;">{{ d.date }}</span>
-          <div style="flex: 1; height: 8px; background: #1c2128; border-radius: 6px; overflow: hidden; display: flex;">
-            <div style="height: 100%; background: #2f8fd6;" :style="{ width: (d.total ? (d.member / d.total) * 100 : 0) + '%' }"></div>
-            <div style="height: 100%; background: #5d6470;" :style="{ width: (d.total ? (d.walkin / d.total) * 100 : 0) + '%' }"></div>
+        <div style="padding: 14px 18px; font-weight: 700; font-size: 13.5px; border-bottom: 1px solid #1c2026; display:flex; justify-content:space-between; align-items:baseline; gap: 10px;">
+          <span>Daily attendance</span>
+          <span style="font-size: 12px; font-weight: 500; color: #7a8190;">with total sales per day</span>
+        </div>
+        <div v-if="!data.gymGoers.byDay.length" style="padding: 24px; text-align: center; color: #5d6470; font-size: 13px;">No check-ins or sales in this period.</div>
+        <div v-else class="rs-table-scroll">
+          <div style="min-width: 620px;">
+            <div class="rs-att-row" style="font-size: 11px; color: #5d6470; padding-top: 9px; padding-bottom: 9px;">
+              <span>Date</span><span>Members vs walk-ins</span><span style="text-align:right;">Members</span><span style="text-align:right;">Walk-ins</span><span style="text-align:right;">Total sales</span>
+            </div>
+            <div v-for="d in data.gymGoers.byDay" :key="d.date" class="rs-att-row">
+              <span style="font-size: 12.5px; color: #aab0bb;">{{ d.date }}</span>
+              <div style="height: 8px; background: #1c2128; border-radius: 6px; overflow: hidden; display: flex;">
+                <div style="height: 100%; background: #2f8fd6;" :style="{ width: (d.total ? (d.member / d.total) * 100 : 0) + '%' }"></div>
+                <div style="height: 100%; background: #5d6470;" :style="{ width: (d.total ? (d.walkin / d.total) * 100 : 0) + '%' }"></div>
+              </div>
+              <span style="font-size: 12px; color: #5bb8f5; text-align: right;">{{ d.member }} member{{ d.member === 1 ? "" : "s" }}</span>
+              <span style="font-size: 12px; color: #aab0bb; text-align: right;">{{ d.walkin }} walk-in</span>
+              <span style="text-align: right; font-variant-numeric: tabular-nums;" :title="salesBreakdown(d)">
+                <span style="font-size: 13px; font-weight: 700;" :style="{ color: d.sales ? '#e6e8eb' : '#5d6470' }">{{ peso2(d.sales) }}</span>
+                <span v-if="d.sales" style="display: block; font-size: 10.5px; color: #5d6470; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ salesBreakdown(d) }}</span>
+              </span>
+            </div>
+            <div class="rs-att-row" style="background: #0f1216; border-bottom: none;">
+              <span style="font-size: 12.5px; font-weight: 700;">Total</span>
+              <span style="font-size: 11.5px; color: #5d6470;">{{ data.gymGoers.byDay.length }} day{{ data.gymGoers.byDay.length === 1 ? "" : "s" }}</span>
+              <span style="font-size: 12px; color: #5bb8f5; text-align: right; font-weight: 700;">{{ data.gymGoers.memberVisits }}</span>
+              <span style="font-size: 12px; color: #aab0bb; text-align: right; font-weight: 700;">{{ data.gymGoers.walkinVisits }}</span>
+              <span style="font-size: 14px; font-weight: 800; color: #5bb8f5; text-align: right; font-variant-numeric: tabular-nums;">{{ peso2(data.gymGoers.totalSales) }}</span>
+            </div>
           </div>
-          <span style="font-size: 12px; color: #5bb8f5; min-width: 80px; text-align: right;">{{ d.member }} members</span>
-          <span style="font-size: 12px; color: #aab0bb; min-width: 60px; text-align: right;">{{ d.walkin }} walk-in</span>
         </div>
       </div>
     </template>
@@ -1203,6 +1238,14 @@ function kindLabel(kind) {
 </template>
 
 <style scoped>
+.rs-att-row {
+  display: grid;
+  grid-template-columns: 100px minmax(120px, 1fr) 90px 80px 190px;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 18px;
+  border-bottom: 1px solid #1c2026;
+}
 .rs-bal-row { display: flex; justify-content: space-between; gap: 10px; color: #aab0bb; padding: 4px 0; }
 .rs-bal-sub { border-top: 1px solid #1f242c; margin: 2px 0; padding-top: 8px; color: #e6e8eb; font-weight: 700; }
 @media (max-width: 768px) {
