@@ -3,6 +3,12 @@ name: Nightly restart
 on:
   schedule:
     - cron: '0 17 * * *'  # 1:00 AM Philippine Time (PHT = UTC+8)
+  workflow_dispatch:       # "Run workflow" button in the Actions tab, for testing
+
+# The job pushes a commit, so it needs write access to the repo
+# (GitHub gives workflows read-only access by default on newer repos).
+permissions:
+  contents: write
 
 jobs:
   restart:
