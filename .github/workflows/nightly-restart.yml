@@ -1,0 +1,17 @@
+name: Nightly restart
+
+on:
+  schedule:
+    - cron: '0 17 * * *'  # 1:00 AM Philippine Time (PHT = UTC+8)
+
+jobs:
+  restart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push empty commit to trigger redeploy
+        run: |
+          git config user.email "actions@github.com"
+          git config user.name "GitHub Actions"
+          git commit --allow-empty -m "chore: nightly restart"
+          git push
