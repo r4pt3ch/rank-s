@@ -1,23 +1,88 @@
+import mongoose from "mongoose";
 import CheckIn from "../utils/models/CheckIn";
+import Member from "../utils/models/Member";
 import { connectDB } from "../utils/db";
 import { requireRole } from "../utils/auth";
+import { getThresholds, rankFromPoints, membershipStatus } from "../utils/helpers";
 
+const MEMBER_FIELDS =
+  "name membershipTier membershipCategory membershipDuration membershipStudentType membershipStart membershipExpiry membershipPaused points joinDate archived";
+
+// GET /api/member-checkin-logs
+//   ?tier=regular|elite   — all Regular / Elite member check-ins (latest 1000)
+//   ?member=<memberId>    — one member's full check-in history plus a summary
 export default defineEventHandler(async (event) => {
   await connectDB();
   await requireRole(event, ["superadmin"]);
 
   const query = getQuery(event);
-  const tierFilter = query.tier as string | undefined; // "regular" | "elite" | undefined
+  const tierFilter = query.tier === "regular" || query.tier === "elite" ? String(query.tier) : undefined;
+  const memberId = query.member ? String(query.member) : "";
 
-  // Fetch member check-ins (not walk-ins), most recent first
+  // ---------- One member ----------
+  if (memberId) {
+    if (!mongoose.isValidObjectId(memberId)) {
+      throw createError({ statusCode: 400, statusMessage: "Invalid member." });
+    }
+    const [member, thresholds] = await Promise.all([
+      Member.findById(memberId).select(MEMBER_FIELDS).lean(),
+      getThresholds(),
+    ]);
+    if (!member) throw createError({ statusCode: 404, statusMessage: "Member not found." });
+
+    // Oldest first so post-void re-check-ins can be found without extra queries.
+    const checkins = await CheckIn.find({ member: memberId, type: "member" })
+      .sort({ createdAt: 1 })
+      .populate("issuedBy", "name")
+      .lean();
+
+    const logs = checkins
+      .map((c: any) => serialize({ ...c, member }, reCheckinFromList(c, checkins)))
+      .reverse(); // newest first for display
+
+    const m: any = member;
+    const counted = logs.filter((l) => !l.voided && !l.duplicateVisit);
+    const voided = logs.filter((l) => l.voided);
+
+    return {
+      member: {
+        id: String(m._id),
+        name: m.name,
+        tier: m.membershipTier || m.membershipCategory,
+        membershipDuration: m.membershipDuration || null,
+        membershipStudentType: m.membershipStudentType || null,
+        membershipStart: m.membershipStart || null,
+        membershipExpiry: m.membershipExpiry || null,
+        membershipStatus: membershipStatus(m),
+        joinDate: m.joinDate || null,
+        archived: !!m.archived,
+        points: m.points || 0,
+        rank: rankFromPoints(m.points || 0, thresholds),
+      },
+      summary: {
+        totalCheckins: logs.length,
+        countedCheckins: counted.length,
+        duplicates: logs.filter((l) => l.duplicateVisit && !l.voided).length,
+        voided: voided.length,
+        pendingVoids: logs.filter((l) => !l.voided && l.voidStatus === "pending").length,
+        pointsFromCheckins: counted.reduce((s, l) => s + l.pointsAwarded, 0),
+        reCheckedInAfterVoid: voided.filter((l) => l.reCheckedInAt).length,
+        renewedAfterVoid: voided.filter((l) => l.membershipRenewed).length,
+        firstCheckin: logs.length ? logs[logs.length - 1].time : null,
+        lastCheckin: logs.length ? logs[0].time : null,
+      },
+      logs,
+    };
+  }
+
+  // ---------- All Regular / Elite members ----------
   const checkins = await CheckIn.find({ type: "member" })
     .sort({ createdAt: -1 })
     .limit(1000)
-    .populate("member", "name membershipTier membershipCategory membershipDuration membershipStudentType membershipStart")
+    .populate("member", MEMBER_FIELDS)
     .populate("issuedBy", "name")
     .lean();
 
-  // Keep only Regular and Elite members
   const filtered = checkins.filter((c: any) => {
     const tier = c.member?.membershipTier || c.member?.membershipCategory;
     if (tier !== "regular" && tier !== "elite") return false;
@@ -25,79 +90,67 @@ export default defineEventHandler(async (event) => {
     return true;
   });
 
-  // Collect voided check-ins so we can look up post-void activity in batch
-  const voidedEntries = filtered.filter(
-    (c: any) => c.voided && c.voidReviewedAt && c.member?._id
-  ) as any[];
-
-  // For each voided check-in, find the earliest re-check-in by the same member
-  // after the void was reviewed — done in a single aggregation to avoid N+1
-  interface ReCheckinResult { _id: { memberId: string; checkinId: string }; reCheckedInAt: Date; reCheckedInId: string }
-  let reCheckinMap: Record<string, { reCheckedInAt: Date; reCheckedInId: string }> = {};
-
-  if (voidedEntries.length > 0) {
-    // Build a lookup: checkinId → voidReviewedAt + memberId
-    const lookups = voidedEntries.map((c: any) => ({
-      checkinId: String(c._id),
-      memberId: String(c.member._id),
-      afterDate: new Date(c.voidReviewedAt),
-    }));
-
-    // Query for each unique member's first re-check-in after each void
-    for (const lk of lookups) {
-      const next = await CheckIn.findOne({
-        member: lk.memberId,
-        voided: { $ne: true },
-        createdAt: { $gt: lk.afterDate },
-      })
-        .sort({ createdAt: 1 })
-        .select("_id createdAt")
-        .lean() as any;
-
-      if (next) {
-        reCheckinMap[lk.checkinId] = {
-          reCheckedInAt: next.createdAt,
-          reCheckedInId: String(next._id),
-        };
-      }
-    }
+  // Earliest non-voided check-in by the same member after each approved void.
+  const reCheckinMap: Record<string, any> = {};
+  for (const c of filtered as any[]) {
+    if (!c.voided || !c.voidReviewedAt || !c.member?._id) continue;
+    const next: any = await CheckIn.findOne({
+      member: c.member._id,
+      voided: { $ne: true },
+      createdAt: { $gt: new Date(c.voidReviewedAt) },
+    })
+      .sort({ createdAt: 1 })
+      .select("createdAt")
+      .lean();
+    if (next) reCheckinMap[String(c._id)] = next.createdAt;
   }
 
-  return filtered.map((c: any) => {
-    const tier = c.member?.membershipTier || c.member?.membershipCategory;
-    const reCheckin = reCheckinMap[String(c._id)];
-
-    // Membership is considered renewed if the member's current membershipStart
-    // is strictly after the moment the void was approved
-    const membershipRenewed =
-      c.voided &&
-      c.voidReviewedAt &&
-      c.member?.membershipStart &&
-      new Date(c.member.membershipStart) > new Date(c.voidReviewedAt);
-
-    return {
-      id: String(c._id),
-      name: c.name,
-      memberId: c.member ? String(c.member._id) : null,
-      tier,
-      membershipDuration: c.member?.membershipDuration || null,
-      membershipStudentType: c.member?.membershipStudentType || null,
-      time: c.createdAt,
-      pointsAwarded: c.pointsAwarded || 0,
-      rank: c.rank,
-      fee: c.fee || 0,
-      duplicateVisit: c.duplicateVisit || false,
-      voided: c.voided || false,
-      voidStatus: c.voidStatus || "none",
-      voidReason: c.voidReason || null,
-      voidRequestedAt: c.voidRequestedAt || null,
-      voidReviewedAt: c.voidReviewedAt || null,
-      // Post-void activity
-      reCheckedInAt: reCheckin?.reCheckedInAt || null,
-      membershipRenewed: !!membershipRenewed,
-      membershipRenewedAt: membershipRenewed ? c.member?.membershipStart : null,
-      issuedBy: (c.issuedBy as any)?.name || null,
-      source: c.source || "staff",
-    };
-  });
+  return {
+    member: null,
+    summary: null,
+    logs: filtered.map((c: any) => serialize(c, reCheckinMap[String(c._id)] || null)),
+  };
 });
+
+// Earliest non-voided check-in after this one's void was approved, from the member's own list (oldest first).
+function reCheckinFromList(c: any, list: any[]) {
+  if (!c.voided || !c.voidReviewedAt) return null;
+  const after = new Date(c.voidReviewedAt).getTime();
+  const next = list.find((x) => !x.voided && new Date(x.createdAt).getTime() > after);
+  return next ? next.createdAt : null;
+}
+
+function serialize(c: any, reCheckedInAt: Date | null) {
+  const tier = c.member?.membershipTier || c.member?.membershipCategory;
+  // Renewed if the member's current membership started after the void was approved.
+  const membershipRenewed = !!(
+    c.voided &&
+    c.voidReviewedAt &&
+    c.member?.membershipStart &&
+    new Date(c.member.membershipStart) > new Date(c.voidReviewedAt)
+  );
+
+  return {
+    id: String(c._id),
+    name: c.name,
+    memberId: c.member ? String(c.member._id) : null,
+    tier,
+    membershipDuration: c.member?.membershipDuration || null,
+    membershipStudentType: c.member?.membershipStudentType || null,
+    time: c.createdAt,
+    pointsAwarded: c.pointsAwarded || 0,
+    rank: c.rank,
+    fee: c.fee || 0,
+    duplicateVisit: c.duplicateVisit || false,
+    voided: c.voided || false,
+    voidStatus: c.voidStatus || "none",
+    voidReason: c.voidReason || null,
+    voidRequestedAt: c.voidRequestedAt || null,
+    voidReviewedAt: c.voidReviewedAt || null,
+    reCheckedInAt: reCheckedInAt || null,
+    membershipRenewed,
+    membershipRenewedAt: membershipRenewed ? c.member?.membershipStart : null,
+    issuedBy: c.issuedBy?.name || null,
+    source: c.source || "staff",
+  };
+}
